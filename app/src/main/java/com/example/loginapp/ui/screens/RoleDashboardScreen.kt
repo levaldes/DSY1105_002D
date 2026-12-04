@@ -2,6 +2,7 @@ package com.example.loginapp.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,11 +41,16 @@ import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Work
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,6 +59,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -61,17 +68,23 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -81,6 +94,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,11 +103,13 @@ import com.example.loginapp.ui.components.GuardianLogo
 import com.example.loginapp.ui.utils.WindowSizeClass
 import com.example.loginapp.ui.utils.rememberWindowSizeClass
 import com.example.loginapp.viewmodel.LoginViewModel
-import androidx.compose.material.icons.filled.Videocam
+import kotlinx.coroutines.launch
+import java.util.UUID
 
 private enum class DashboardTab(val label: String, val icon: ImageVector) {
     INICIO("Inicio", Icons.Default.Home),
     CAMARAS("Cámaras", Icons.Default.Videocam),
+    BITACORA("Bitácora", Icons.Default.Checklist),
     ALERTAS("Alertas", Icons.Default.Notifications),
     PERFIL("Perfil", Icons.Default.Person)
 }
@@ -108,7 +124,8 @@ private data class StatItem(
     val label: String,
     val value: String,
     val icon: ImageVector,
-    val color: Color
+    val color: Color,
+    val targetTab: DashboardTab
 )
 
 private data class QuickAction(
@@ -118,11 +135,20 @@ private data class QuickAction(
 )
 
 private data class AlertItem(
+    val id: String = UUID.randomUUID().toString(),
     val title: String,
     val description: String,
     val severity: AlertSeverity,
     val time: String,
     val location: String
+)
+
+private data class CheckpointItem(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val zone: String,
+    val timeWindow: String,
+    val completed: Boolean = false
 )
 
 private data class RoleConfig(
@@ -132,7 +158,8 @@ private data class RoleConfig(
     val accent: Color,
     val stats: List<StatItem>,
     val quickActions: List<QuickAction>,
-    val alerts: List<AlertItem>
+    val alerts: List<AlertItem>,
+    val checkpoints: List<CheckpointItem>
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -146,16 +173,45 @@ fun RoleDashboardScreen(
     var selectedTab by rememberSaveable { mutableStateOf(DashboardTab.INICIO) }
     val config = remember(role) { roleConfig(role) }
 
+    // Estados dinámicos para que las acciones tengan efecto real en toda la sesión
+    val alertsList = remember(role) { mutableStateListOf(*config.alerts.toTypedArray()) }
+    val checkpointsList = remember(role) { mutableStateListOf(*config.checkpoints.toTypedArray()) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    var showNewAlertDialog by remember { mutableStateOf(false) }
+    var activeActionDialog by remember { mutableStateOf<QuickAction?>(null) }
+    var selectedAlertDetail by remember { mutableStateOf<AlertItem?>(null) }
+
+    val showMessage: (String) -> Unit = { msg ->
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
     val fallback = fallbackUser(role)
     val displayName = uiState.currentUser?.name?.takeIf { it.isNotBlank() } ?: fallback.first
     val email = uiState.currentUser?.email?.takeIf { it.isNotBlank() } ?: fallback.second
 
+    val handleQuickAction: (QuickAction) -> Unit = { action ->
+        when (action.title) {
+            "Reportar alerta" -> showNewAlertDialog = true
+            "Revisar alertas" -> selectedTab = DashboardTab.ALERTAS
+            "Mis tareas", "Monitorear turnos" -> selectedTab = DashboardTab.BITACORA
+            else -> activeActionDialog = action
+        }
+    }
+
     if (windowSizeClass == WindowSizeClass.COMPACT) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 DashboardTopBar(
                     config = config,
+                    pendingAlertsCount = alertsList.size,
                     onAlertsClick = { selectedTab = DashboardTab.ALERTAS }
                 )
             },
@@ -173,6 +229,31 @@ fun RoleDashboardScreen(
                 config = config,
                 displayName = displayName,
                 email = email,
+                alerts = alertsList,
+                checkpoints = checkpointsList,
+                onNavigateTab = { selectedTab = it },
+                onQuickActionClick = handleQuickAction,
+                onAlertClick = { selectedAlertDetail = it },
+                onOpenNewAlert = { showNewAlertDialog = true },
+                onToggleCheckpoint = { item ->
+                    val idx = checkpointsList.indexOfFirst { it.id == item.id }
+                    if (idx != -1) {
+                        val updated = item.copy(completed = !item.completed)
+                        checkpointsList[idx] = updated
+                        showMessage(
+                            if (updated.completed) "Punto '${updated.title}' completado"
+                            else "Punto '${updated.title}' marcado pendiente"
+                        )
+                    }
+                },
+                onAddCheckpoint = { title, zone ->
+                    checkpointsList.add(
+                        0,
+                        CheckpointItem(title = title, zone = zone, timeWindow = "Ahora")
+                    )
+                    showMessage("Nuevo registro agregado a la bitácora")
+                },
+                onShowMessage = showMessage,
                 onLogout = viewModel::logout
             )
         }
@@ -206,9 +287,11 @@ fun RoleDashboardScreen(
             Scaffold(
                 modifier = Modifier.weight(1f),
                 containerColor = MaterialTheme.colorScheme.background,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
                     DashboardTopBar(
                         config = config,
+                        pendingAlertsCount = alertsList.size,
                         onAlertsClick = { selectedTab = DashboardTab.ALERTAS }
                     )
                 }
@@ -219,10 +302,104 @@ fun RoleDashboardScreen(
                     config = config,
                     displayName = displayName,
                     email = email,
+                    alerts = alertsList,
+                    checkpoints = checkpointsList,
+                    onNavigateTab = { selectedTab = it },
+                    onQuickActionClick = handleQuickAction,
+                    onAlertClick = { selectedAlertDetail = it },
+                    onOpenNewAlert = { showNewAlertDialog = true },
+                    onToggleCheckpoint = { item ->
+                        val idx = checkpointsList.indexOfFirst { it.id == item.id }
+                        if (idx != -1) {
+                            val updated = item.copy(completed = !item.completed)
+                            checkpointsList[idx] = updated
+                            showMessage(
+                                if (updated.completed) "Punto '${updated.title}' completado"
+                                else "Punto '${updated.title}' marcado pendiente"
+                            )
+                        }
+                    },
+                    onAddCheckpoint = { title, zone ->
+                        checkpointsList.add(
+                            0,
+                            CheckpointItem(title = title, zone = zone, timeWindow = "Ahora")
+                        )
+                        showMessage("Nuevo registro agregado a la bitácora")
+                    },
+                    onShowMessage = showMessage,
                     onLogout = viewModel::logout
                 )
             }
         }
+    }
+
+    // Diálogo para reportar una nueva alerta
+    if (showNewAlertDialog) {
+        NewAlertDialog(
+            accent = config.accent,
+            onDismiss = { showNewAlertDialog = false },
+            onConfirm = { title, desc, location, severity ->
+                alertsList.add(
+                    0,
+                    AlertItem(
+                        title = title,
+                        description = desc,
+                        severity = severity,
+                        time = "Justo ahora",
+                        location = location
+                    )
+                )
+                showNewAlertDialog = false
+                showMessage("Alerta reportada correctamente")
+            }
+        )
+    }
+
+    // Diálogo de detalle y resolución de alerta
+    selectedAlertDetail?.let { alert ->
+        AlertDialog(
+            onDismissRequest = { selectedAlertDetail = null },
+            title = { Text(alert.title, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Severidad: ${alert.severity.label}", color = alert.severity.color, fontWeight = FontWeight.SemiBold)
+                    Text("Ubicación: ${alert.location}")
+                    Text("Registrado: ${alert.time}")
+                    HorizontalDivider()
+                    Text(alert.description)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        alertsList.removeAll { it.id == alert.id }
+                        selectedAlertDetail = null
+                        showMessage("Alerta marcada como resuelta")
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = config.accent)
+                ) {
+                    Text("Marcar resuelta")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectedAlertDetail = null }) {
+                    Text("Cerrar")
+                }
+            }
+        )
+    }
+
+    // Diálogo funcional para acciones rápidas generales
+    activeActionDialog?.let { action ->
+        QuickActionDialog(
+            action = action,
+            accent = config.accent,
+            onDismiss = { activeActionDialog = null },
+            onComplete = { feedback ->
+                activeActionDialog = null
+                showMessage(feedback)
+            }
+        )
     }
 }
 
@@ -230,6 +407,7 @@ fun RoleDashboardScreen(
 @Composable
 private fun DashboardTopBar(
     config: RoleConfig,
+    pendingAlertsCount: Int,
     onAlertsClick: () -> Unit
 ) {
     TopAppBar(
@@ -275,12 +453,23 @@ private fun DashboardTopBar(
                     )
                 }
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             IconButton(onClick = onAlertsClick) {
-                Icon(
-                    imageVector = Icons.Default.Notifications,
-                    contentDescription = "Ver alertas"
-                )
+                Box {
+                    Icon(
+                        imageVector = Icons.Default.Notifications,
+                        contentDescription = "Ver alertas"
+                    )
+                    if (pendingAlertsCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFDC2626))
+                                .align(Alignment.TopEnd)
+                        )
+                    }
+                }
             }
         },
         colors = TopAppBarDefaults.topAppBarColors(
@@ -301,7 +490,7 @@ private fun DashboardBottomBar(
                 selected = selectedTab == tab,
                 onClick = { onTabSelected(tab) },
                 icon = { Icon(tab.icon, contentDescription = tab.label) },
-                label = { Text(tab.label, fontSize = 11.sp) },
+                label = { Text(tab.label, fontSize = 10.sp, maxLines = 1) },
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = accent,
                     selectedTextColor = accent,
@@ -319,6 +508,15 @@ private fun DashboardContent(
     config: RoleConfig,
     displayName: String,
     email: String,
+    alerts: List<AlertItem>,
+    checkpoints: List<CheckpointItem>,
+    onNavigateTab: (DashboardTab) -> Unit,
+    onQuickActionClick: (QuickAction) -> Unit,
+    onAlertClick: (AlertItem) -> Unit,
+    onOpenNewAlert: () -> Unit,
+    onToggleCheckpoint: (CheckpointItem) -> Unit,
+    onAddCheckpoint: (String, String) -> Unit,
+    onShowMessage: (String) -> Unit,
     onLogout: () -> Unit
 ) {
     when (tab) {
@@ -326,7 +524,11 @@ private fun DashboardContent(
             modifier = modifier,
             config = config,
             displayName = displayName,
-            email = email
+            email = email,
+            alerts = alerts,
+            onStatClick = { onNavigateTab(it.targetTab) },
+            onQuickActionClick = onQuickActionClick,
+            onAlertClick = onAlertClick
         )
 
         DashboardTab.CAMARAS -> CamarasTab(
@@ -334,9 +536,20 @@ private fun DashboardContent(
             accent = config.accent
         )
 
+        DashboardTab.BITACORA -> BitacoraTab(
+            modifier = modifier,
+            config = config,
+            checkpoints = checkpoints,
+            onToggleCheckpoint = onToggleCheckpoint,
+            onAddCheckpoint = onAddCheckpoint
+        )
+
         DashboardTab.ALERTAS -> AlertasTab(
             modifier = modifier,
-            config = config
+            config = config,
+            alerts = alerts,
+            onAlertClick = onAlertClick,
+            onNewAlertClick = onOpenNewAlert
         )
 
         DashboardTab.PERFIL -> PerfilTab(
@@ -344,6 +557,7 @@ private fun DashboardContent(
             config = config,
             displayName = displayName,
             email = email,
+            onShowMessage = onShowMessage,
             onLogout = onLogout
         )
     }
@@ -354,7 +568,11 @@ private fun InicioTab(
     modifier: Modifier,
     config: RoleConfig,
     displayName: String,
-    email: String
+    email: String,
+    alerts: List<AlertItem>,
+    onStatClick: (StatItem) -> Unit,
+    onQuickActionClick: (QuickAction) -> Unit,
+    onAlertClick: (AlertItem) -> Unit
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -372,9 +590,15 @@ private fun InicioTab(
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 config.stats.forEach { stat ->
+                    val dynamicValue = if (stat.targetTab == DashboardTab.ALERTAS) {
+                        alerts.size.toString()
+                    } else {
+                        stat.value
+                    }
                     StatCard(
-                        stat = stat,
+                        stat = stat.copy(value = dynamicValue),
                         accent = config.accent,
+                        onClick = { onStatClick(stat) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -384,7 +608,7 @@ private fun InicioTab(
         item {
             SectionHeader(
                 title = "Acciones rápidas",
-                subtitle = "Todo lo que necesitas, a un toque"
+                subtitle = "Toca una opción para ejecutarla"
             )
         }
 
@@ -395,6 +619,7 @@ private fun InicioTab(
                         rowItems.forEach { action ->
                             QuickActionCard(
                                 action = action,
+                                onClick = { onQuickActionClick(action) },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -409,16 +634,15 @@ private fun InicioTab(
         item {
             SectionHeader(
                 title = "Actividad reciente",
-                subtitle = "Últimos movimientos de tu cuenta"
+                subtitle = "Toca una alerta para ver detalles o resolverla"
             )
         }
 
-        items(config.alerts.take(3)) { alert ->
-            AlertCard(alert = alert)
+        items(alerts.take(3), key = { it.id }) { alert ->
+            AlertCard(alert = alert, onClick = { onAlertClick(alert) })
         }
     }
 }
-
 @Composable
 private fun HeroCard(
     config: RoleConfig,
@@ -490,10 +714,13 @@ private fun HeroCard(
 private fun StatCard(
     stat: StatItem,
     accent: Color,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Card(
-        modifier = modifier,
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -533,10 +760,14 @@ private fun StatCard(
 @Composable
 private fun QuickActionCard(
     action: QuickAction,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Card(
-        modifier = modifier.height(92.dp),
+        modifier = modifier
+            .height(92.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -574,12 +805,193 @@ private fun QuickActionCard(
 }
 
 @Composable
+private fun BitacoraTab(
+    modifier: Modifier,
+    config: RoleConfig,
+    checkpoints: List<CheckpointItem>,
+    onToggleCheckpoint: (CheckpointItem) -> Unit,
+    onAddCheckpoint: (String, String) -> Unit
+) {
+    var showAddDialog by remember { mutableStateOf(false) }
+    val completedCount = checkpoints.count { it.completed }
+    val progress = if (checkpoints.isEmpty()) 0f else completedCount.toFloat() / checkpoints.size
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Bitácora y rondas",
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Marca los puntos verificados durante el turno.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Button(
+                    onClick = { showAddDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = config.accent),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("+ Punto", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Progreso del turno", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "$completedCount / ${checkpoints.size}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = config.accent
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(CircleShape),
+                        color = config.accent,
+                        trackColor = config.accent.copy(alpha = 0.15f)
+                    )
+                }
+            }
+        }
+
+        items(checkpoints, key = { it.id }) { item ->
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onToggleCheckpoint(item) },
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (item.completed) {
+                        config.accent.copy(alpha = 0.06f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    }
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (item.completed) config.accent.copy(alpha = 0.4f)
+                    else MaterialTheme.colorScheme.outlineVariant
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (item.completed) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = if (item.completed) config.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.title,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textDecoration = if (item.completed) TextDecoration.LineThrough else TextDecoration.None,
+                            color = if (item.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "${item.zone} • ${item.timeWindow}",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddDialog) {
+        var title by remember { mutableStateOf("") }
+        var zone by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { showAddDialog = false },
+            title = { Text("Nuevo punto de control", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Actividad o punto") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = zone,
+                        onValueChange = { zone = it },
+                        label = { Text("Ubicación / Zona") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (title.isNotBlank()) {
+                            onAddCheckpoint(title.trim(), zone.ifBlank { "General" }.trim())
+                            showAddDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = config.accent)
+                ) {
+                    Text("Agregar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) { Text("Cancelar") }
+            }
+        )
+    }
+}
+
+@Composable
 private fun AlertasTab(
     modifier: Modifier,
-    config: RoleConfig
+    config: RoleConfig,
+    alerts: List<AlertItem>,
+    onAlertClick: (AlertItem) -> Unit,
+    onNewAlertClick: () -> Unit
 ) {
     var filter by rememberSaveable { mutableStateOf<AlertSeverity?>(null) }
-    val filteredAlerts = config.alerts.filter { alert ->
+    val filteredAlerts = alerts.filter { alert ->
         filter == null || alert.severity == filter
     }
 
@@ -589,19 +1001,32 @@ private fun AlertasTab(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            Column {
-                Text(
-                    text = "Centro de alertas",
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Revisa y prioriza los eventos de tu operación.",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Centro de alertas",
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Toca una alerta para gestionarla o reporta una nueva.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Button(
+                    onClick = onNewAlertClick,
+                    colors = ButtonDefaults.buttonColors(containerColor = config.accent),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("+ Reportar", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
 
@@ -613,7 +1038,7 @@ private fun AlertasTab(
                 FilterChip(
                     selected = filter == null,
                     onClick = { filter = null },
-                    label = { Text("Todas") },
+                    label = { Text("Todas (${alerts.size})") },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = config.accent.copy(alpha = 0.12f),
                         selectedLabelColor = config.accent
@@ -647,8 +1072,8 @@ private fun AlertasTab(
                 EmptyAlerts()
             }
         } else {
-            items(filteredAlerts) { alert ->
-                AlertCard(alert = alert)
+            items(filteredAlerts, key = { it.id }) { alert ->
+                AlertCard(alert = alert, onClick = { onAlertClick(alert) })
             }
         }
     }
@@ -670,7 +1095,7 @@ private fun EmptyAlerts() {
         )
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "No hay alertas en esta categoría",
+            text = "No hay alertas pendientes",
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold
         )
@@ -683,9 +1108,15 @@ private fun EmptyAlerts() {
 }
 
 @Composable
-private fun AlertCard(alert: AlertItem) {
+private fun AlertCard(
+    alert: AlertItem,
+    onClick: () -> Unit
+) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -757,6 +1188,7 @@ private fun PerfilTab(
     config: RoleConfig,
     displayName: String,
     email: String,
+    onShowMessage: (String) -> Unit,
     onLogout: () -> Unit
 ) {
     var notificationsEnabled by rememberSaveable { mutableStateOf(true) }
@@ -878,14 +1310,26 @@ private fun PerfilTab(
                         title = "Notificaciones push",
                         subtitle = "Recibe alertas críticas al instante",
                         checked = notificationsEnabled,
-                        onCheckedChange = { notificationsEnabled = it }
+                        onCheckedChange = {
+                            notificationsEnabled = it
+                            onShowMessage(
+                                if (it) "Notificaciones push activadas"
+                                else "Notificaciones push desactivadas"
+                            )
+                        }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     PreferenceRow(
                         title = "Resumen semanal",
                         subtitle = "Recibe un correo con el resumen de actividad",
                         checked = weeklySummaryEnabled,
-                        onCheckedChange = { weeklySummaryEnabled = it }
+                        onCheckedChange = {
+                            weeklySummaryEnabled = it
+                            onShowMessage(
+                                if (it) "Resumen semanal activado"
+                                else "Resumen semanal desactivado"
+                            )
+                        }
                     )
                 }
             }
@@ -917,6 +1361,119 @@ private fun PerfilTab(
             }
         }
     }
+}
+
+@Composable
+private fun NewAlertDialog(
+    accent: Color,
+    onDismiss: () -> Unit,
+    onConfirm: (String, String, String, AlertSeverity) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var location by remember { mutableStateOf("") }
+    var selectedSeverity by remember { mutableStateOf(AlertSeverity.MEDIA) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Reportar nueva alerta", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Título de la alerta") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Descripción") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = location,
+                    onValueChange = { location = it },
+                    label = { Text("Ubicación") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AlertSeverity.entries.forEach { sev ->
+                        FilterChip(
+                            selected = selectedSeverity == sev,
+                            onClick = { selectedSeverity = sev },
+                            label = { Text(sev.label) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (title.isNotBlank()) {
+                        onConfirm(
+                            title.trim(),
+                            description.ifBlank { "Sin descripción adicional." }.trim(),
+                            location.ifBlank { "Sede principal" }.trim(),
+                            selectedSeverity
+                        )
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = accent)
+            ) {
+                Text("Publicar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}
+
+@Composable
+private fun QuickActionDialog(
+    action: QuickAction,
+    accent: Color,
+    onDismiss: () -> Unit,
+    onComplete: (String) -> Unit
+) {
+    var note by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(action.title, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Ejecuta una acción rápida para '${action.title}' y deja registro en el turno.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Nota o detalle (opcional)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onComplete("Acción '${action.title}' ejecutada correctamente")
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = accent)
+            ) {
+                Text("Confirmar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
 }
 
 @Composable
@@ -1031,9 +1588,9 @@ private fun roleConfig(role: UserRole): RoleConfig = when (role) {
         greeting = "Bienvenido de nuevo",
         accent = Color(0xFF4F46E5),
         stats = listOf(
-            StatItem("Usuarios activos", "128", Icons.Default.Groups, Color(0xFF4F46E5)),
-            StatItem("Alertas hoy", "12", Icons.Default.NotificationsActive, Color(0xFFDC2626)),
-            StatItem("Reportes", "34", Icons.Default.Assessment, Color(0xFF0D9488))
+            StatItem("Usuarios activos", "128", Icons.Default.Groups, Color(0xFF4F46E5), DashboardTab.PERFIL),
+            StatItem("Alertas hoy", "12", Icons.Default.NotificationsActive, Color(0xFFDC2626), DashboardTab.ALERTAS),
+            StatItem("Bitácora", "34", Icons.Default.Assessment, Color(0xFF0D9488), DashboardTab.BITACORA)
         ),
         quickActions = listOf(
             QuickAction("Gestionar usuarios", Icons.Default.ManageAccounts, Color(0xFF4F46E5)),
@@ -1063,6 +1620,11 @@ private fun roleConfig(role: UserRole): RoleConfig = when (role) {
                 time = "Hace 1 h",
                 location = "Servidor principal"
             )
+        ),
+        checkpoints = listOf(
+            CheckpointItem(title = "Revisión de permisos de acceso", zone = "Panel Central", timeWindow = "08:00 AM", completed = true),
+            CheckpointItem(title = "Auditoría de cámaras perimetrales", zone = "Sede Central", timeWindow = "10:30 AM"),
+            CheckpointItem(title = "Validación de respaldo en la nube", zone = "Servidores", timeWindow = "02:00 PM")
         )
     )
 
@@ -1072,9 +1634,9 @@ private fun roleConfig(role: UserRole): RoleConfig = when (role) {
         greeting = "Buen turno",
         accent = Color(0xFF0D9488),
         stats = listOf(
-            StatItem("Operadores", "24", Icons.Default.Groups, Color(0xFF0D9488)),
-            StatItem("Alertas activas", "8", Icons.Default.NotificationsActive, Color(0xFFD97706)),
-            StatItem("Turnos cubiertos", "96%", Icons.Default.EventAvailable, Color(0xFF4F46E5))
+            StatItem("Operadores", "24", Icons.Default.Groups, Color(0xFF0D9488), DashboardTab.PERFIL),
+            StatItem("Alertas activas", "8", Icons.Default.NotificationsActive, Color(0xFFD97706), DashboardTab.ALERTAS),
+            StatItem("Turnos cubiertos", "96%", Icons.Default.EventAvailable, Color(0xFF4F46E5), DashboardTab.BITACORA)
         ),
         quickActions = listOf(
             QuickAction("Monitorear turnos", Icons.Default.Visibility, Color(0xFF0D9488)),
@@ -1104,6 +1666,11 @@ private fun roleConfig(role: UserRole): RoleConfig = when (role) {
                 time = "Hace 50 min",
                 location = "Zona sur"
             )
+        ),
+        checkpoints = listOf(
+            CheckpointItem(title = "Supervisión relevo turno mañana", zone = "Acceso Principal", timeWindow = "07:30 AM", completed = true),
+            CheckpointItem(title = "Inspección de puestos de guardia", zone = "Zona Norte", timeWindow = "11:00 AM"),
+            CheckpointItem(title = "Cierre de novedades del día", zone = "Sala de Control", timeWindow = "05:00 PM")
         )
     )
 
@@ -1113,9 +1680,9 @@ private fun roleConfig(role: UserRole): RoleConfig = when (role) {
         greeting = "Hola de nuevo",
         accent = Color(0xFFD97706),
         stats = listOf(
-            StatItem("Alertas asignadas", "5", Icons.Default.NotificationsActive, Color(0xFFD97706)),
-            StatItem("Tareas pendientes", "3", Icons.Default.Checklist, Color(0xFF4F46E5)),
-            StatItem("Estado del turno", "Activo", Icons.Default.Work, Color(0xFF0D9488))
+            StatItem("Alertas asignadas", "5", Icons.Default.NotificationsActive, Color(0xFFD97706), DashboardTab.ALERTAS),
+            StatItem("Puntos de ronda", "3", Icons.Default.Checklist, Color(0xFF4F46E5), DashboardTab.BITACORA),
+            StatItem("Estado del turno", "Activo", Icons.Default.Work, Color(0xFF0D9488), DashboardTab.PERFIL)
         ),
         quickActions = listOf(
             QuickAction("Reportar alerta", Icons.Default.AddAlert, Color(0xFFDC2626)),
@@ -1145,6 +1712,11 @@ private fun roleConfig(role: UserRole): RoleConfig = when (role) {
                 time = "Hace 1 h",
                 location = "Bodega"
             )
+        ),
+        checkpoints = listOf(
+            CheckpointItem(title = "Verificación de cerraduras perimetrales", zone = "Zona Norte", timeWindow = "08:15 AM", completed = true),
+            CheckpointItem(title = "Ronda de vigilancia en bodega", zone = "Bodega Central", timeWindow = "12:00 PM"),
+            CheckpointItem(title = "Revisión de sensores y radios", zone = "Caseta Sur", timeWindow = "03:30 PM")
         )
     )
 }

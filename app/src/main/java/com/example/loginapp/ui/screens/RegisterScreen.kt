@@ -72,7 +72,7 @@ fun RegisterScreen(
     ) {
         SocialAuthButtons(
             enabled = !uiState.isLoading,
-            onGoogleClick = { viewModel.registerWithGoogle(context) },
+            onGoogleClick = { activity?.let { viewModel.registerWithGoogle(it) } },
             onAppleClick = {
                 activity?.let { viewModel.registerWithApple(it, context) }
             }

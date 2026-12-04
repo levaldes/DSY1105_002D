@@ -100,7 +100,7 @@ fun LoginScreen(
         Spacer(modifier = Modifier.height(16.dp))
         SocialAuthButtons(
             enabled = !uiState.isLoading,
-            onGoogleClick = { viewModel.loginWithGoogle(context) },
+            onGoogleClick = { activity?.let { viewModel.loginWithGoogle(it) } },
             onAppleClick = { activity?.let { viewModel.loginWithApple(it) } }
         )
 
